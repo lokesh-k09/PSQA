@@ -27,10 +27,16 @@ def portable_ocr_params(existing):
 
     if getattr(sys, "frozen", False):
 
-        folder = (
-            Path(sys.executable).parent
-            / "OCR-Models"
-        )
+        if sys.platform == "darwin":
+            folder = (
+                Path(sys.executable).parent.parent
+                / "Resources" / "OCR-Models"
+            )
+        else:
+            folder = (
+                Path(sys.executable).parent
+                / "OCR-Models"
+            )
 
         for section in ("Det", "Cls", "Rec"):
 

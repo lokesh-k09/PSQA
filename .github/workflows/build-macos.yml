@@ -1,0 +1,204 @@
+name: Build PSQA macOS
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            architecture: arm64
+            python_arch: arm64
+            label: ARM64
+
+          - runner: macos-15-intel
+            architecture: x86_64
+            python_arch: x64
+            label: Intel
+
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Configure Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          architecture: ${{ matrix.python_arch }}
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pip check
+
+      - name: Install OCR dependencies
+        run: |
+          brew install tesseract dylibbundler
+          tesseract --version
+
+      - name: Build macOS application
+        run: |
+          python -m PyInstaller \
+            --noconfirm \
+            --clean \
+            --onedir \
+            --windowed \
+            --noupx \
+            --name PSQA_Automation \
+            --target-arch "${{ matrix.architecture }}" \
+            --osx-bundle-identifier org.psqa.automation \
+            --icon assets/app_icon.icns \
+            --add-data "assets/app_icon.png:assets" \
+            --collect-all rapidocr \
+            --collect-all onnxruntime \
+            --collect-all ttkbootstrap \
+            --collect-all tkinterdnd2 \
+            --collect-all pymupdf \
+            --collect-all reportlab \
+            app.py
+
+      - name: Bundle Tesseract
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          APP="dist/PSQA_Automation.app"
+          PREFIX="$(brew --prefix tesseract)"
+          BREW_PREFIX="$(brew --prefix)"
+
+          OCR="$APP/Contents/Frameworks/Tesseract-OCR"
+          DATA="$APP/Contents/Resources/Tesseract-OCR/tessdata"
+
+          mkdir -p "$OCR" "$DATA"
+
+          cp -L "$PREFIX/bin/tesseract" "$OCR/tesseract"
+          chmod u+rwx "$OCR/tesseract"
+
+          dylibbundler \
+            -b \
+            -cd \
+            -x "$OCR/tesseract" \
+            -d "$OCR/lib/" \
+            -p "@executable_path/lib/" \
+            -s "$BREW_PREFIX/lib" \
+            -s "$PREFIX/lib"
+
+          for lang in eng osd; do
+            SOURCE="$PREFIX/share/tessdata/$lang.traineddata"
+
+            if [ ! -f "$SOURCE" ]; then
+              SOURCE="$BREW_PREFIX/share/tessdata/$lang.traineddata"
+            fi
+
+            test -f "$SOURCE"
+            cp -L "$SOURCE" "$DATA/"
+          done
+
+          while IFS= read -r -d '' library; do
+            codesign --force --sign - "$library"
+          done < <(find "$OCR/lib" -type f -name '*.dylib' -print0)
+
+          codesign --force --sign - "$OCR/tesseract"
+
+          TESSDATA_PREFIX="$DATA" "$OCR/tesseract" --list-langs
+
+          while IFS= read -r -d '' binary; do
+            if otool -L "$binary" | grep -E '^[[:space:]]*(/opt/homebrew/|/usr/local/|/Users/)'; then
+              echo "External library dependency detected."
+              exit 1
+            fi
+          done < <(find "$OCR" -type f \( -name 'tesseract' -o -name '*.dylib' \) -print0)
+
+      - name: Bundle RapidOCR models
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from importlib.util import find_spec
+          import shutil
+          import re
+
+          package = Path(find_spec("rapidocr").origin).parent
+
+          destination = Path(
+              "dist/PSQA_Automation.app/Contents/Resources/OCR-Models"
+          )
+
+          destination.mkdir(parents=True, exist_ok=True)
+
+          models = list(package.rglob("*.onnx"))
+
+          for role in ("det", "cls", "rec"):
+              matches = [
+                  p for p in models
+                  if re.search(
+                      rf"(?:^|[_-]){role}(?:[_-]|$)",
+                      p.stem,
+                      re.I
+                  )
+              ]
+
+              if len(matches) != 1:
+                  raise RuntimeError(
+                      f"Cannot uniquely identify {role} model."
+                  )
+
+              shutil.copy2(
+                  matches[0],
+                  destination / f"{role}.onnx"
+              )
+
+          print("OCR models: BUNDLED")
+          PY
+
+      - name: Sign application for local execution
+        run: |
+          APP="dist/PSQA_Automation.app"
+
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep --strict "$APP"
+
+      - name: Test packaged application
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          APP="$(pwd)/dist/PSQA_Automation.app"
+
+          EXE="$APP/Contents/MacOS/PSQA_Automation"
+
+          file "$EXE"
+
+          TEST_HOME="$(mktemp -d)"
+
+          env -i \
+            HOME="$TEST_HOME" \
+            PATH="/usr/bin:/bin:/usr/sbin:/sbin" \
+            TMPDIR="${TMPDIR:-/tmp}" \
+            "$EXE" --self-test
+
+          echo "Application self-test: PASS"
+
+      - name: Create portable archive
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent \
+            "dist/PSQA_Automation.app" \
+            "dist/PSQA-macOS-${{ matrix.label }}.zip"
+
+      - name: Upload macOS application
+        uses: actions/upload-artifact@v7
+        with:
+          name: PSQA-macOS-${{ matrix.label }}
+          path: dist/PSQA-macOS-${{ matrix.label }}.zip
+          if-no-files-found: error
+          retention-days: 30

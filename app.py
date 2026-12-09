@@ -2158,14 +2158,17 @@ def portable_self_test():
 
         draw = ImageDraw.Draw(image)
 
-        font = ImageFont.truetype(
-            str(
-                Path(os.environ.get("WINDIR", r"C:\\Windows"))
-                / "Fonts"
-                / "arial.ttf"
-            ),
-            60
-        )
+        if sys.platform == "darwin":
+            font = ImageFont.load_default(size=60)
+        else:
+            font = ImageFont.truetype(
+                str(
+                    Path(os.environ.get("WINDIR", r"C:\\Windows"))
+                    / "Fonts"
+                    / "arial.ttf"
+                ),
+                60
+            )
 
         draw.text(
             (25, 35),

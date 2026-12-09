@@ -78,10 +78,16 @@ def find_tesseract():
 
     if getattr(sys, "frozen", False):
 
-        bundle = (
-            Path(sys.executable).parent
-            / "Tesseract-OCR"
-        )
+        if sys.platform == "darwin":
+            bundle = (
+                Path(sys.executable).parent.parent
+                / "Frameworks" / "Tesseract-OCR"
+            )
+        else:
+            bundle = (
+                Path(sys.executable).parent
+                / "Tesseract-OCR"
+            )
 
         executable = bundle / (
             "tesseract.exe"
@@ -89,7 +95,13 @@ def find_tesseract():
             else "tesseract"
         )
 
-        language_data = bundle / "tessdata"
+        if sys.platform == "darwin":
+            language_data = (
+                Path(sys.executable).parent.parent
+                / "Resources" / "Tesseract-OCR" / "tessdata"
+            )
+        else:
+            language_data = bundle / "tessdata"
 
         if not executable.is_file():
 
