@@ -189,16 +189,33 @@ jobs:
 
           echo "Application self-test: PASS"
 
-      - name: Create portable archive
+      - name: Create DMG installer
+        shell: bash
         run: |
-          ditto -c -k --sequesterRsrc --keepParent \
-            "dist/PSQA_Automation.app" \
-            "dist/PSQA-macOS-${{ matrix.label }}.zip"
+          set -euo pipefail
+
+          STAGING="$(mktemp -d)"
+          DMG="dist/PSQA-macOS-${{ matrix.label }}.dmg"
+
+          ditto "dist/PSQA_Automation.app" "$STAGING/PSQA_Automation.app"
+
+          ln -s /Applications "$STAGING/Applications"
+
+          hdiutil create \
+            -volname "PSQA Automation" \
+            -srcfolder "$STAGING" \
+            -fs HFS+ \
+            -format UDZO \
+            -ov "$DMG"
+
+          hdiutil verify "$DMG"
+
+          echo "DMG creation: PASS"
 
       - name: Upload macOS application
         uses: actions/upload-artifact@v7
         with:
-          name: PSQA-macOS-${{ matrix.label }}
-          path: dist/PSQA-macOS-${{ matrix.label }}.zip
+          name: PSQA-macOS-${{ matrix.label }}-DMG
+          path: dist/PSQA-macOS-${{ matrix.label }}.dmg
           if-no-files-found: error
           retention-days: 30
