@@ -1,0 +1,135 @@
+name: Build PSQA Windows
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Configure Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          architecture: x64
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pip check
+
+      - name: Install Tesseract
+        shell: pwsh
+        run: |
+          choco install tesseract --version=5.5.3.20260724 -y
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build application
+        shell: pwsh
+        run: |
+          python -m PyInstaller `
+            --noconfirm `
+            --clean `
+            --onedir `
+            --windowed `
+            --noupx `
+            --name PSQA_Automation `
+            --icon assets/app_icon.ico `
+            --add-data "assets/app_icon.png:assets" `
+            --collect-all rapidocr `
+            --collect-all onnxruntime `
+            --collect-all ttkbootstrap `
+            --collect-all tkinterdnd2 `
+            --collect-all pymupdf `
+            --collect-all reportlab `
+            app.py
+
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Bundle Tesseract
+        shell: pwsh
+        run: |
+          $source = "$env:ProgramFiles\Tesseract-OCR"
+          $destination = "dist\PSQA_Automation\Tesseract-OCR"
+
+          New-Item -ItemType Directory -Force $destination | Out-Null
+
+          Copy-Item "$source\tesseract.exe" $destination
+          Copy-Item "$source\*.dll" $destination
+          Copy-Item "$source\tessdata" $destination -Recurse
+
+          Get-ChildItem $source -File |
+            Where-Object {
+              $_.Name -match 'license|notice|copying'
+            } |
+            Copy-Item -Destination $destination
+
+          foreach ($lang in @("eng", "osd")) {
+            if (-not (Test-Path "$destination\tessdata\$lang.traineddata")) {
+              throw "Missing language data: $lang"
+            }
+          }
+
+      - name: Bundle RapidOCR models
+        shell: pwsh
+        run: |
+          $package = python -c "import importlib.util; print(importlib.util.find_spec('rapidocr').submodule_search_locations[0])"
+          $destination = "dist\PSQA_Automation\OCR-Models"
+
+          New-Item -ItemType Directory -Force $destination | Out-Null
+
+          foreach ($role in @("det", "cls", "rec")) {
+            $models = @(Get-ChildItem $package -Recurse -Filter "*.onnx" |
+              Where-Object {
+                $_.BaseName -match "(^|[_-])$role([_-]|$)"
+              })
+
+            if ($models.Count -ne 1) {
+              throw "Cannot uniquely identify $role model."
+            }
+
+            Copy-Item $models[0].FullName "$destination\$role.onnx"
+          }
+
+      - name: Test packaged application
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path "dist\PSQA_Automation\PSQA_Automation.exe").Path
+
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          Remove-Item Env:TESSDATA_PREFIX -ErrorAction SilentlyContinue
+
+          $process = Start-Process `
+            -FilePath $exe `
+            -ArgumentList "--self-test" `
+            -WorkingDirectory (Split-Path $exe) `
+            -PassThru
+
+          if (-not $process.WaitForExit(180000)) {
+            $process.Kill()
+            throw "Application self-test timed out."
+          }
+
+          if ($process.ExitCode -ne 0) {
+            throw "Self-test failed: $($process.ExitCode)"
+          }
+
+          Write-Host "Application self-test: PASS"
+
+      - name: Upload Windows application
+        uses: actions/upload-artifact@v7
+        with:
+          name: PSQA-Windows-x64
+          path: dist/PSQA_Automation/
+          if-no-files-found: error
+          retention-days: 30

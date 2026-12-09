@@ -17,3 +17,9 @@
 !/assets/app_icon.png
 !/assets/app_icon.ico
 !/assets/app_icon.icns
+
+!/.github/
+/.github/*
+!/.github/workflows/
+/.github/workflows/*
+!/.github/workflows/build-windows.yml
