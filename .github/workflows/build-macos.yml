@@ -17,10 +17,7 @@ jobs:
             python_arch: arm64
             label: ARM64
 
-          - runner: macos-15-intel
-            architecture: x86_64
-            python_arch: x64
-            label: Intel
+
 
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
